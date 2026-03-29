@@ -4,7 +4,6 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using MMpqCore;
-using MMpqCore.Structures;
 
 namespace MMpqCore.Dbc
 {
@@ -18,172 +17,133 @@ namespace MMpqCore.Dbc
             _manager = manager;
         }
 
-        // ================================================================
-        // УНИВЕРСАЛЬНЫЙ ПАРСЕР ДЛЯ ЛЮБЫХ DBC
-        // ================================================================
-
-        public List<T> ParseDbcFile<T>(string dbcFileName, Func<string[], T> createRecord)
+        /// <summary>
+        /// Универсальный парсер WDBC (World of Warcraft DataBase Client)
+        /// </summary>
+        public List<T> ParseDbcFile<T>(string dbcFileName, Func<uint[], byte[], T> createRecord)
         {
             var cacheKey = $"{dbcFileName}_{typeof(T).Name}";
-            if (_cache.ContainsKey(cacheKey))
-                return _cache[cacheKey].Cast<T>().ToList();
+            if (_cache.TryGetValue(cacheKey, out var cached))
+                return cached.Cast<T>().ToList();
 
             var result = new List<T>();
 
-            string[] possiblePaths = {
-                $"DBFilesClient\\{dbcFileName}",
-                dbcFileName,
-                $"DBFilesClient\\{dbcFileName.ToLowerInvariant()}",
-                dbcFileName.ToLowerInvariant()
-            };
-
-            // Открываем файл через MpqManager
-            Stream? mpqStream = null;
-            foreach (var path in possiblePaths)
-            {
-                if (_manager.FileExists(path))
-                {
-                    mpqStream = _manager.OpenFile(path);
-                    if (mpqStream != null)
-                        break;
-                }
-            }
+            // Пытаемся открыть файл
+            Stream? mpqStream = _manager.OpenFile(dbcFileName)
+                                ?? _manager.OpenFile($"DBFilesClient\\{dbcFileName}");
 
             if (mpqStream == null)
             {
-                Console.WriteLine($"   ❌ Файл не найден: {dbcFileName}");
+                Console.WriteLine($"   ❌ DBC не найден в архивах: {dbcFileName}");
                 return result;
             }
 
-            // Читаем файл
             using (mpqStream)
             using (var reader = new BinaryReader(mpqStream))
             {
-                try
+                // Заголовок WDBC
+                uint magic = reader.ReadUInt32();
+                if (magic != 0x43424457) // 'WDBC'
                 {
-                    uint magic = reader.ReadUInt32();
-                    if (magic != 0x43424457)
-                    {
-                        Console.WriteLine($"   ⚠️ Неверный формат DBC: {dbcFileName} (magic=0x{magic:X8})");
-                        return result;
-                    }
+                    Console.WriteLine($"   ⚠️ Ошибка формата (Magic mismatch): {dbcFileName}");
+                    return result;
+                }
 
-                    int recordCount = reader.ReadInt32();
-                    int fieldCount = reader.ReadInt32();
-                    int recordSize = reader.ReadInt32();
-                    int stringBlockSize = reader.ReadInt32();
+                int recordCount = reader.ReadInt32();
+                int fieldCount = reader.ReadInt32();
+                int recordSize = reader.ReadInt32();
+                int stringBlockSize = reader.ReadInt32();
 
-                    // Читаем строковый блок
-                    byte[] stringBlock = reader.ReadBytes(stringBlockSize);
+                // 1. Читаем все записи целиком в буфер
+                byte[] allRecordsData = reader.ReadBytes(recordCount * recordSize);
 
+                // 2. Читаем строковый блок (идет сразу после записей)
+                byte[] stringBlock = reader.ReadBytes(stringBlockSize);
+
+                // 3. Парсим каждую запись из буфера
+                using (var ms = new MemoryStream(allRecordsData))
+                using (var recordReader = new BinaryReader(ms))
+                {
                     for (int i = 0; i < recordCount; i++)
                     {
-                        long recordStart = mpqStream.Position;
-                        string[] fields = new string[fieldCount];
+                        uint[] rawFields = new uint[fieldCount];
+                        for (int f = 0; f < fieldCount; f++)
+                        {
+                            rawFields[f] = recordReader.ReadUInt32();
+                        }
 
                         try
                         {
-                            for (int f = 0; f < fieldCount; f++)
-                            {
-                                uint value = reader.ReadUInt32();
-
-                                if (value > 0 && value < stringBlockSize)
-                                {
-                                    int offset = (int)value;
-                                    int end = Array.IndexOf(stringBlock, (byte)0, offset);
-                                    int length = end - offset;
-
-                                    if (length > 0)
-                                    {
-                                        fields[f] = Encoding.UTF8.GetString(stringBlock, offset, length);
-                                    }
-                                    else
-                                    {
-                                        fields[f] = string.Empty;
-                                    }
-                                }
-                                else
-                                {
-                                    fields[f] = value.ToString();
-                                }
-                            }
-
-                            result.Add(createRecord(fields));
+                            result.Add(createRecord(rawFields, stringBlock));
                         }
                         catch (Exception ex)
                         {
-                            Console.WriteLine($"   ⚠️ Ошибка парсинга записи {i} в {dbcFileName}: {ex.Message}");
-                            mpqStream.Seek(recordStart + recordSize, SeekOrigin.Begin);
-                            continue;
+                            Console.WriteLine($"   ⚠️ Ошибка в строке {i} файла {dbcFileName}: {ex.Message}");
                         }
                     }
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"   ❌ Ошибка чтения {dbcFileName}: {ex.Message}");
-                    return result;
                 }
             }
 
             _cache[cacheKey] = result.Cast<object>().ToList();
             Console.WriteLine($"   ✅ Загружено {result.Count} записей из {dbcFileName}");
-
             return result;
         }
 
+        /// <summary>
+        /// Извлекает строку из String Block по указанному смещению (offset)
+        /// </summary>
+        public static string GetString(byte[] stringBlock, uint offset)
+        {
+            if (offset >= stringBlock.Length) return string.Empty;
+
+            int end = Array.IndexOf(stringBlock, (byte)0, (int)offset);
+            if (end == -1) return string.Empty;
+
+            return Encoding.UTF8.GetString(stringBlock, (int)offset, end - (int)offset);
+        }
+
         // ================================================================
-        // ПАРСЕРЫ ДЛЯ СПЕЛЛОВ
+        // ПАРСЕРЫ КОНКРЕТНЫХ ФАЙЛОВ (WotLK 3.3.5)
+        // Возвращают анонимные типы или простые модели для диагностики
         // ================================================================
 
-        public List<Spell> ParseSpells()
+        /// <summary>
+        /// Парсит Spell.dbc и возвращает упрощённые данные для диагностики
+        /// </summary>
+        public List<(int Id, string Name, string Description)> ParseSpellsSimple()
         {
-            return ParseDbcFile("Spell.dbc", fields => new Spell
+            return ParseDbcFile("Spell.dbc", (fields, strings) =>
             {
-                Id = int.Parse(fields[0]),
-                Name = fields.Length > 6 ? fields[6] : null,
-                Description = fields.Length > 7 ? fields[7] : null,
-                Rank = fields.Length > 8 ? fields[8] : null
+                return (Id: (int)fields[0],
+                        Name: GetString(strings, fields[136]),
+                        Description: GetString(strings, fields[170]));
             });
         }
 
-        // ================================================================
-        // ПАРСЕРЫ ДЛЯ ПРЕДМЕТОВ
-        // ================================================================
-
-        public List<Item> ParseItems()
+        /// <summary>
+        /// Парсит Item.dbc и возвращает упрощённые данные для диагностики
+        /// </summary>
+        public List<(int Id, string Name)> ParseItemsSimple()
         {
-            return ParseDbcFile("Item.dbc", fields => new Item
+            return ParseDbcFile("Item.dbc", (fields, strings) =>
             {
-                Id = int.Parse(fields[0]),
-                Name = fields.Length > 1 ? fields[1] : null
+                return (Id: (int)fields[0],
+                        Name: GetString(strings, fields[1]));
             });
         }
 
-        public void ClearCache()
+        /// <summary>
+        /// Очистить кэш
+        /// </summary>
+        public void ClearCache() => _cache.Clear();
+
+        /// <summary>
+        /// Получить статистику кэша
+        /// </summary>
+        public (int CachedFiles, int TotalRecords) GetCacheStats()
         {
-            _cache.Clear();
+            int totalRecords = _cache.Values.Sum(list => list.Count);
+            return (_cache.Count, totalRecords);
         }
-    }
-
-    // ================================================================
-    // МОДЕЛИ ДАННЫХ
-    // ================================================================
-
-    public class Spell
-    {
-        public int Id { get; set; }
-        public string? Name { get; set; }
-        public string? Description { get; set; }
-        public string? Rank { get; set; }
-
-        public override string ToString() => $"[{Id}] {Name}";
-    }
-
-    public class Item
-    {
-        public int Id { get; set; }
-        public string? Name { get; set; }
-
-        public override string ToString() => $"[{Id}] {Name}";
     }
 }

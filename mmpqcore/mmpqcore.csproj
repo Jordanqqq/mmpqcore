@@ -5,20 +5,23 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <StartupObject>MMpqCore.Program</StartupObject>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <PackageId>MMpqCore</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>Jordanqqq</Authors>
+    <Description>Pure MPQ archive reader for Blizzard games</Description>
+    <PackageTags>mpq;blizzard;archive;reader;wow</PackageTags>
+    <NoWarn>CS1591</NoWarn>
     <OutputType>Exe</OutputType>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="System.Memory" Version="4.5.5" />
+    <PackageReference Include="MySqlConnector" Version="2.5.0" />
+    <PackageReference Include="SixLabors.ImageSharp" Version="3.1.12" />
     <PackageReference Include="System.Buffers" Version="4.5.1" />
+    <PackageReference Include="System.Memory" Version="4.5.5" />
     <PackageReference Include="System.Runtime.CompilerServices.Unsafe" Version="6.0.0" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <None Update="listfile.txt">
-      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
-    </None>
+    <PackageReference Include="System.Text.Encoding.CodePages" Version="8.0.0" />
   </ItemGroup>
 
 </Project>

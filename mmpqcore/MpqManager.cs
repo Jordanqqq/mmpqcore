@@ -2,145 +2,142 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text;
-using MMpqCore.Structures;
-using MMpqCore.Crypto;
 
 namespace MMpqCore
 {
-    public sealed class MpqManager : IDisposable
+    public class MpqManager : IDisposable
     {
         private readonly List<MMpqArchive> _archives = new();
-        private readonly string _dataFolder;
-        private readonly Dictionary<string, List<string>> _listfileCache = new();
+        private readonly string _dataPath;
 
         public int ArchiveCount => _archives.Count;
 
-        public MpqManager(string dataFolder)
+        public MpqManager()
         {
-            _dataFolder = dataFolder;
-            LoadArchives();
+            _dataPath = "";
         }
 
-        public IEnumerable<MMpqArchive> GetArchives() => _archives;
-
-        private void LoadArchives()
+        public MpqManager(string dataFolder)
         {
-            if (!Directory.Exists(_dataFolder))
-                throw new DirectoryNotFoundException($"Data folder not found: {_dataFolder}");
+            _dataPath = dataFolder;
+            Initialize();
+        }
 
-            var mpqFiles = Directory.GetFiles(_dataFolder, "*.mpq", SearchOption.TopDirectoryOnly)
-                .Concat(Directory.GetFiles(_dataFolder, "*.MPQ", SearchOption.TopDirectoryOnly))
-                .Distinct()
+        private void Initialize()
+        {
+            if (!Directory.Exists(_dataPath)) return;
+
+            var files = Directory.GetFiles(_dataPath, "*.mpq", SearchOption.AllDirectories)
+                .OrderBy(f => Path.GetFileName(f).ToLower())
                 .ToList();
 
-            string ruRUFolder = Path.Combine(_dataFolder, "ruRU");
-            if (Directory.Exists(ruRUFolder))
-            {
-                var ruRuFiles = Directory.GetFiles(ruRUFolder, "*.mpq", SearchOption.TopDirectoryOnly)
-                    .Concat(Directory.GetFiles(ruRUFolder, "*.MPQ", SearchOption.TopDirectoryOnly))
-                    .Distinct();
-                mpqFiles.AddRange(ruRuFiles);
-            }
-
-            var sortedFiles = mpqFiles
-                .Select(f => new { Path = f, Name = Path.GetFileName(f).ToLowerInvariant() })
-                .OrderBy(x =>
-                {
-                    string name = x.Name;
-                    if (name.Contains("common")) return 1;
-                    if (name.Contains("expansion")) return 2;
-                    if (name.Contains("lichking")) return 3;
-                    if (name.Contains("patch")) return 4;
-                    if (name.Contains("locale") || name.Contains("ru")) return 5;
-                    return 6;
-                })
-                .Select(x => x.Path)
-                .ToList();
-
-            int loaded = 0;
-            int failed = 0;
-
-            foreach (var file in sortedFiles)
+            foreach (var file in files)
             {
                 try
                 {
                     var archive = new MMpqArchive(file);
                     _archives.Add(archive);
-                    loaded++;
+                    Console.WriteLine($"[+] Archive loaded: {Path.GetFileName(file)}");
                 }
                 catch (Exception ex)
                 {
-                    failed++;
-                    if (ex.Message.Contains("corrupted"))
-                    {
-                        Console.WriteLine($"   [!] Failed: {Path.GetFileName(file)} - {ex.Message}");
-                    }
+                    Console.WriteLine($"[!] Error opening {Path.GetFileName(file)}: {ex.Message}");
                 }
             }
 
-            if (failed > 0)
-                Console.WriteLine($"   Loaded {loaded} archives, {failed} failed");
-            else
-                Console.WriteLine($"   Loaded {loaded} archives");
+            _archives.Sort((a, b) => string.Compare(a.FilePath, b.FilePath, StringComparison.OrdinalIgnoreCase));
         }
 
-        public bool FileExists(string name, ushort locale = 0)
+        public void AddArchive(string archivePath)
         {
-            for (int i = _archives.Count - 1; i >= 0; i--)
-                if (_archives[i].FileExists(name, locale))
-                    return true;
-            return false;
-        }
-
-        public Stream? OpenFile(string name, ushort locale = 0)
-        {
-            for (int i = _archives.Count - 1; i >= 0; i--)
+            if (!File.Exists(archivePath))
             {
-                if (_archives[i].FileExists(name, locale))
-                {
-                    try
-                    {
-                        return _archives[i].OpenFile(name, locale).OpenStream();
-                    }
-                    catch { continue; }
-                }
+                Console.WriteLine($"[!] Archive not found: {archivePath}");
+                return;
             }
-            return null;
+
+            try
+            {
+                var archive = new MMpqArchive(archivePath);
+                _archives.Add(archive);
+                Console.WriteLine($"[+] Archive added: {Path.GetFileName(archivePath)}");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[!] Error opening {Path.GetFileName(archivePath)}: {ex.Message}");
+            }
         }
 
-        public byte[]? ReadFile(string name, ushort locale = 0)
+        public bool FileExists(string fileName)
         {
-            using var stream = OpenFile(name, locale);
+            return _archives.Any(a => a.FileExists(fileName));
+        }
+
+        public byte[] ReadFile(string fileName)
+        {
+            using var stream = OpenFile(fileName);
             if (stream == null) return null;
+
             using var ms = new MemoryStream();
             stream.CopyTo(ms);
             return ms.ToArray();
         }
 
+        public Stream? OpenFile(string fileName)
+        {
+            for (int i = _archives.Count - 1; i >= 0; i--)
+            {
+                var archive = _archives[i];
+
+                if (!archive.FileExists(fileName))
+                    continue;
+
+                try
+                {
+                    Console.ForegroundColor = ConsoleColor.DarkGray;
+                    Console.WriteLine($"[MPQ] {fileName} -> {Path.GetFileName(archive.FilePath)}");
+                    Console.ResetColor();
+
+                    return archive.OpenFileStream(fileName);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[!] Error reading {fileName} from {archive.FilePath}: {ex.Message}");
+                    continue;
+                }
+            }
+
+            return null;
+        }
+
         public IEnumerable<string> ListAllFiles()
         {
             var allFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
             foreach (var archive in _archives)
             {
-                string archivePath = archive.FilePath;
-                if (!_listfileCache.TryGetValue(archivePath, out var files))
+                try
                 {
-                    files = archive.ListFiles().ToList();
-                    _listfileCache[archivePath] = files;
+                    var files = archive.GetAllFiles();
+                    foreach (var f in files)
+                        allFiles.Add(f);
                 }
-                foreach (var file in files)
-                    allFiles.Add(file);
+                catch
+                {
+                    // Игнорируем ошибки
+                }
             }
+
             return allFiles;
         }
 
         public void Dispose()
         {
             foreach (var archive in _archives)
+            {
                 archive.Dispose();
+            }
             _archives.Clear();
-            _listfileCache.Clear();
         }
     }
 }

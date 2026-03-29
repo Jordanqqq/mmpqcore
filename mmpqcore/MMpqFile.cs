@@ -18,31 +18,23 @@ namespace MMpqCore
 
         public Stream OpenStream()
         {
-            if (_disposed)
-                throw new ObjectDisposedException(nameof(MMpqFile));
+            if (_disposed) throw new ObjectDisposedException(nameof(MMpqFile));
 
-            var blockReader = new MpqBlockReader(_archive, _entry);
+            // Используем твой MpqBlockReader для обработки сжатия и шифрования
+            using var blockReader = new MpqBlockReader(_archive, _entry);
             var data = blockReader.ReadAllBytes();
-            blockReader.Dispose();
+
             return new MemoryStream(data, false);
         }
 
         public byte[] ReadAllBytes()
         {
-            using var stream = OpenStream();
-            using var ms = new MemoryStream();
-            stream.CopyTo(ms);
-            return ms.ToArray();
+            using var reader = new MpqBlockReader(_archive, _entry);
+            return reader.ReadAllBytes();
         }
 
         public string Name => _entry.Name;
-        public long Size => _entry.FileSize;
-        public bool IsCompressed => _entry.IsCompressed;
-        public bool IsEncrypted => _entry.IsEncrypted;
 
-        public void Dispose()
-        {
-            _disposed = true;
-        }
+        public void Dispose() => _disposed = true;
     }
 }
